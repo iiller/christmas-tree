@@ -8,6 +8,9 @@
 <title>Merry Christmas - 3D 星尘丝带圣诞树</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<link rel="preconnect" href="https://storage.googleapis.com" crossorigin />
+<link rel="dns-prefetch" href="https://unpkg.com" />
 <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Ma+Shan+Zheng&display=swap" rel="stylesheet" />
 <script type="importmap">
 {
@@ -1911,10 +1914,16 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   let gestureActive = false;
   let gestureLoading = false;
   let handLandmarker = null;
+  let handLandmarkerPromise = null;
+  let gesturePrefetchPromise = null;
+  let prefetchedVision = null;
+  let prefetchedCdn = null;
+  let prefetchedModelBuffer = null;
   let mediaStream = null;
   let gestureRafId = null;
   let lastDetectAt = 0;
   let lastVideoTime = -1;
+  let adaptiveDetectInterval = isMobile ? 75 : 55;
   let toastTimer = null;
 
   let prevHandX = null;
@@ -2051,31 +2060,105 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
     restFrames = 0;
   }
 
-  async function ensureHandLandmarker() {
-    if (handLandmarker) return handLandmarker;
+  const GESTURE_CDN_CANDIDATES = [
+    {
+      bundle: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+      wasm: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+    },
+    {
+      bundle: "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
+      wasm: "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm"
+    }
+  ];
+  const GESTURE_MODEL_PATH = urlParams.get("model") ||
+    "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
 
-    const cdnCandidates = [
-      {
-        bundle: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
-        wasm: "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
-      },
-      {
-        bundle: "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs",
-        wasm: "https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm"
-      }
-    ];
-    const modelPath = urlParams.get("model") ||
-      "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+  function nextFrame() {
+    return new Promise((resolve) => requestAnimationFrame(resolve));
+  }
 
+  function withTimeout(promise, ms, label) {
+    let timer = null;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
+      })
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  async function loadVisionModule() {
+    if (prefetchedVision && prefetchedCdn) {
+      return { vision: prefetchedVision, cdn: prefetchedCdn };
+    }
     let lastErr = null;
-    for (const cdn of cdnCandidates) {
+    for (const cdn of GESTURE_CDN_CANDIDATES) {
       try {
-        const vision = await import(cdn.bundle);
+        const vision = await withTimeout(import(cdn.bundle), 10000, "MediaPipe script");
+        prefetchedVision = vision;
+        prefetchedCdn = cdn;
+        return { vision, cdn };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error("MediaPipe script load failed");
+  }
+
+  async function loadModelBuffer() {
+    if (prefetchedModelBuffer) return prefetchedModelBuffer;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const resp = await fetch(GESTURE_MODEL_PATH, {
+        cache: "force-cache",
+        signal: controller.signal
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const buf = new Uint8Array(await resp.arrayBuffer());
+      prefetchedModelBuffer = buf;
+      return buf;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function prefetchGestureAssets() {
+    if (gesturePrefetchPromise || handLandmarker) return gesturePrefetchPromise;
+    if (navigator.connection && navigator.connection.saveData) return Promise.resolve();
+    gesturePrefetchPromise = Promise.allSettled([
+      loadVisionModule(),
+      loadModelBuffer()
+    ]);
+    return gesturePrefetchPromise;
+  }
+
+  async function ensureHandLandmarker(onStage) {
+    if (handLandmarker) return handLandmarker;
+    if (handLandmarkerPromise) return handLandmarkerPromise;
+
+    handLandmarkerPromise = (async () => {
+      try {
+        if (onStage) onStage("加载脚本中…");
+        const { vision, cdn } = await loadVisionModule();
         const { FilesetResolver, HandLandmarker } = vision;
-        const fileset = await FilesetResolver.forVisionTasks(cdn.wasm);
+
+        if (onStage) onStage("下载模型中…");
+        const [fileset, modelBuffer] = await Promise.all([
+          withTimeout(FilesetResolver.forVisionTasks(cdn.wasm), 10000, "WASM"),
+          loadModelBuffer().catch(() => null)
+        ]);
+
+        if (onStage) onStage("初始化引擎…");
+        await nextFrame();
+
+        const baseOptions = modelBuffer
+          ? { modelAssetBuffer: modelBuffer.slice() }
+          : { modelAssetPath: GESTURE_MODEL_PATH };
+
         try {
           handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: modelPath, delegate: "GPU" },
+            baseOptions: { ...baseOptions, delegate: "GPU" },
             runningMode: "VIDEO",
             numHands: 2,
             minHandDetectionConfidence: 0.55,
@@ -2083,8 +2166,11 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
             minTrackingConfidence: 0.5
           });
         } catch (gpuErr) {
+          const fallbackBase = modelBuffer
+            ? { modelAssetBuffer: modelBuffer.slice() }
+            : { modelAssetPath: GESTURE_MODEL_PATH };
           handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
+            baseOptions: { ...fallbackBase, delegate: "CPU" },
             runningMode: "VIDEO",
             numHands: 2,
             minHandDetectionConfidence: 0.55,
@@ -2092,12 +2178,16 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
             minTrackingConfidence: 0.5
           });
         }
+
+        await nextFrame();
         return handLandmarker;
       } catch (err) {
-        lastErr = err;
+        handLandmarkerPromise = null;
+        throw err;
       }
-    }
-    throw lastErr || new Error("HandLandmarker load failed");
+    })();
+
+    return handLandmarkerPromise;
   }
 
   function drawHandSkeleton(landmarksList, pinchStates = []) {
@@ -2472,8 +2562,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
     if (!gestureActive) return;
     gestureRafId = requestAnimationFrame(gestureDetectLoop);
 
-    const detectInterval = isMobile ? 65 : 50;
-    if (now - lastDetectAt < detectInterval) return;
+    if (now - lastDetectAt < adaptiveDetectInterval) return;
     lastDetectAt = now;
 
     if (gestureVideo.readyState < 2 || gestureVideo.currentTime === lastVideoTime) return;
@@ -2484,7 +2573,16 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
       gestureOverlay.height = gestureVideo.videoHeight || 240;
     }
 
+    const detectStart = performance.now();
     const res = handLandmarker.detectForVideo(gestureVideo, now);
+    const detectCost = performance.now() - detectStart;
+    const baseInterval = isMobile ? 75 : 55;
+    if (detectCost > 38) {
+      adaptiveDetectInterval = Math.min(120, Math.round(adaptiveDetectInterval + 10));
+    } else if (detectCost < 18 && adaptiveDetectInterval > baseInterval) {
+      adaptiveDetectInterval = Math.max(baseInterval, adaptiveDetectInterval - 5);
+    }
+
     const landmarksList = (res && res.landmarks) ? res.landmarks : [];
     if (landmarksList.length >= 2) {
       const pinchStates = processTwoHands(landmarksList, now);
@@ -2530,18 +2628,24 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
     }
 
     gestureLoading = true;
-    setGestureBtnState("loading", "加载模型中…");
+    setGestureBtnState("loading", "准备手势中…");
 
     try {
       const streamPromise = navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: "user",
-          width: { ideal: isMobile ? 320 : 480 },
-          height: { ideal: isMobile ? 240 : 360 }
+          width: { ideal: 320 },
+          height: { ideal: 240 },
+          frameRate: { ideal: 24, max: 30 }
         },
         audio: false
       });
-      const [stream] = await Promise.all([streamPromise, ensureHandLandmarker()]);
+      const [stream] = await Promise.all([
+        streamPromise,
+        ensureHandLandmarker((stageText) => {
+          if (gestureLoading) setGestureBtnState("loading", stageText);
+        })
+      ]);
       mediaStream = stream;
       gestureVideo.srcObject = stream;
       await gestureVideo.play();
@@ -2550,12 +2654,16 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
       gestureLoading = false;
       lastVideoTime = -1;
       lastHandSeenAt = 0;
+      adaptiveDetectInterval = isMobile ? 75 : 55;
       resetGestureTracking();
       gesturePanel.classList.add("visible");
       gestureStatusEl.textContent = "请将手放入画面";
       setGestureBtnState("active", "手势已开启");
       showGestureToast("📷 手势已开启：伸手入画即可隔空交互");
-      gestureRafId = requestAnimationFrame(gestureDetectLoop);
+      await nextFrame();
+      if (gestureActive) {
+        gestureRafId = requestAnimationFrame(gestureDetectLoop);
+      }
     } catch (err) {
       stopGestureControl();
       setGestureBtnState("error", "手势不可用");
@@ -2565,6 +2673,15 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
         3400
       );
     }
+  }
+
+  gestureBtn.addEventListener("pointerenter", () => prefetchGestureAssets(), { passive: true });
+  gestureBtn.addEventListener("touchstart", () => prefetchGestureAssets(), { passive: true });
+
+  if ("requestIdleCallback" in window) {
+    requestIdleCallback(() => setTimeout(prefetchGestureAssets, 2500), { timeout: 5000 });
+  } else {
+    setTimeout(prefetchGestureAssets, 3500);
   }
 
   gestureBtn.addEventListener("click", (e) => {
