@@ -521,8 +521,9 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   let H = window.innerHeight;
   const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
 
-  // 诊断开关：?hp=0 使用默认显卡策略；?bloom=0 关闭泛光后期
-  const DIAG_NO_HP = urlParams.get("hp") === "0";
+  // 诊断开关：默认不强制独显（笔记本双显卡下，Three.js 跑在独显、MediaPipe GPU 推理跑在集显，
+  // 跨显卡共享纹理会导致 Bloom 方形黑块闪烁）；?hp=1 可强制独显；?bloom=0 关闭泛光后期
+  const DIAG_NO_HP = urlParams.get("hp") !== "1";
   const DIAG_NO_BLOOM = urlParams.get("bloom") === "0";
   const renderer = new THREE.WebGLRenderer({
     canvas,
