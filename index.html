@@ -522,10 +522,10 @@ import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
   let H = window.innerHeight;
   const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
 
-  // 诊断开关：默认不强制独显（笔记本双显卡下，Three.js 跑在独显、MediaPipe GPU 推理跑在集显，
-  // 跨显卡共享纹理会导致 Bloom 方形黑块闪烁）；?hp=1 可强制独显；?bloom=0 关闭泛光后期
+  // 默认关闭 Bloom 泛光后期与强制独显，避免开启摄像头手势时出现方形黑块闪屏；
+  // 如需手动开启，可通过 URL 参数 ?bloom=1 / ?hp=1 启用
   const DIAG_NO_HP = urlParams.get("hp") !== "1";
-  const DIAG_NO_BLOOM = urlParams.get("bloom") === "0";
+  const DIAG_NO_BLOOM = urlParams.get("bloom") !== "1";
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: false,
