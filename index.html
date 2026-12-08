@@ -46,6 +46,7 @@
     height: 100%;
     touch-action: none;
     cursor: grab;
+    transform: translateZ(0);
   }
   #scene:active {
     cursor: grabbing;
@@ -66,9 +67,8 @@
     padding: 6px 10px;
     border-radius: 999px;
     border: 1px solid rgba(255, 224, 168, 0.22);
-    background: rgba(10, 10, 16, 0.54);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(10, 10, 16, 0.78);
+    transform: translateZ(0);
   }
   .theme-dot {
     width: 11px;
@@ -102,14 +102,13 @@
     padding: 7px 13px;
     border-radius: 999px;
     border: 1px solid rgba(255, 224, 168, 0.24);
-    background: rgba(10, 10, 16, 0.56);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(10, 10, 16, 0.78);
     color: rgba(250, 242, 230, 0.9);
     font-size: 12px;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
     cursor: pointer;
     transition: all 0.25s ease;
+    transform: translateZ(0);
   }
   .gesture-btn:hover,
   .photo-btn:hover {
@@ -242,11 +241,13 @@
     padding: 8px;
     border-radius: 14px;
     border: 1px solid rgba(255, 224, 168, 0.22);
-    background: rgba(10, 10, 16, 0.68);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(10, 10, 16, 0.88);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+    isolation: isolate;
+    contain: layout paint;
+    transform: translateZ(0);
+    backface-visibility: hidden;
   }
   .gesture-panel.visible {
     display: flex;
@@ -277,8 +278,12 @@
     height: 126px;
     border-radius: 10px;
     overflow: hidden;
-    background: rgba(4, 4, 8, 0.9);
+    background: rgba(4, 4, 8, 0.94);
     border: 1px solid rgba(255, 224, 168, 0.14);
+    isolation: isolate;
+    contain: strict;
+    transform: translateZ(0);
+    backface-visibility: hidden;
   }
   .gesture-stage.collapsed {
     display: none;
@@ -290,7 +295,8 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
-    transform: scaleX(-1);
+    transform: scaleX(-1) translateZ(0);
+    backface-visibility: hidden;
     pointer-events: none;
   }
   .gesture-legend {
@@ -303,14 +309,12 @@
     position: fixed;
     top: calc(58px + env(safe-area-inset-top, 0px));
     left: 50%;
-    transform: translate(-50%, -8px);
+    transform: translate3d(-50%, -8px, 0);
     z-index: 25;
     padding: 7px 14px;
     border-radius: 999px;
     border: 1px solid rgba(255, 224, 168, 0.28);
-    background: rgba(14, 12, 18, 0.82);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    background: rgba(14, 12, 18, 0.9);
     color: rgba(252, 244, 230, 0.94);
     font-size: 12px;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
@@ -318,10 +322,11 @@
     opacity: 0;
     transition: opacity 0.25s ease, transform 0.25s ease;
     white-space: nowrap;
+    backface-visibility: hidden;
   }
   .gesture-toast.show {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translate3d(-50%, 0, 0);
   }
   @media (max-width: 760px) {
     .greeting-overlay {
@@ -344,7 +349,7 @@
     position: fixed;
     left: 50%;
     bottom: calc(44px + env(safe-area-inset-bottom, 0px));
-    transform: translate(-50%, 10px);
+    transform: translate3d(-50%, 10px, 0);
     z-index: 24;
     display: flex;
     align-items: center;
@@ -352,9 +357,7 @@
     padding: 7px 14px;
     border-radius: 999px;
     border: 1px solid rgba(255, 224, 168, 0.30);
-    background: rgba(12, 12, 18, 0.78);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(12, 12, 18, 0.88);
     color: rgba(252, 244, 232, 0.94);
     font-size: 12px;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
@@ -362,11 +365,12 @@
     pointer-events: none;
     transition: opacity 0.25s ease, transform 0.25s ease;
     white-space: nowrap;
+    backface-visibility: hidden;
   }
   .photo-nav.visible {
     opacity: 1;
     pointer-events: auto;
-    transform: translate(-50%, 0);
+    transform: translate3d(-50%, 0, 0);
   }
   .photo-nav-btn {
     border: 1px solid rgba(255, 224, 168, 0.26);
@@ -1896,6 +1900,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   const gestureVideo = document.getElementById("gestureVideo");
   const gestureOverlay = document.getElementById("gestureOverlay");
   const gestureCtx = gestureOverlay.getContext("2d");
+  const gestureWorkCanvas = document.createElement("canvas");
+  const gestureWorkCtx = gestureWorkCanvas.getContext("2d", { alpha: false });
   const gestureToastEl = document.getElementById("gestureToast");
 
   const HAND_CONNECTIONS = [
@@ -2569,12 +2575,18 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
     lastVideoTime = gestureVideo.currentTime;
 
     if (gestureOverlay.width !== gestureVideo.videoWidth || gestureOverlay.height !== gestureVideo.videoHeight) {
-      gestureOverlay.width = gestureVideo.videoWidth || 320;
-      gestureOverlay.height = gestureVideo.videoHeight || 240;
+      const vw = gestureVideo.videoWidth || 320;
+      const vh = gestureVideo.videoHeight || 240;
+      gestureOverlay.width = vw;
+      gestureOverlay.height = vh;
+      gestureWorkCanvas.width = vw;
+      gestureWorkCanvas.height = vh;
     }
 
+    gestureWorkCtx.drawImage(gestureVideo, 0, 0, gestureWorkCanvas.width, gestureWorkCanvas.height);
+
     const detectStart = performance.now();
-    const res = handLandmarker.detectForVideo(gestureVideo, now);
+    const res = handLandmarker.detectForVideo(gestureWorkCanvas, now);
     const detectCost = performance.now() - detectStart;
     const baseInterval = isMobile ? 75 : 55;
     if (detectCost > 38) {
