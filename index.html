@@ -521,10 +521,13 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   let H = window.innerHeight;
   const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
 
+  // 诊断开关：?hp=0 使用默认显卡策略；?bloom=0 关闭泛光后期
+  const DIAG_NO_HP = urlParams.get("hp") === "0";
+  const DIAG_NO_BLOOM = urlParams.get("bloom") === "0";
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: false,
-    powerPreference: "high-performance"
+    powerPreference: DIAG_NO_HP ? "default" : "high-performance"
   });
   renderer.setPixelRatio(DPR);
   renderer.setSize(W, H, false);
@@ -558,7 +561,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   );
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
-  composer.addPass(bloomPass);
+  if (!DIAG_NO_BLOOM) composer.addPass(bloomPass);
   composer.addPass(outputPass);
 
   const treeGroup = new THREE.Group();
@@ -2170,8 +2173,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
           ? { modelAssetBuffer: modelBuffer.slice() }
           : { modelAssetPath: GESTURE_MODEL_PATH };
 
-        // 默认使用 CPU (WASM XNNPACK SIMD) 推理，避免在 Windows/Chromium 下创建第二个 WebGL2 上下文与 Three.js 争抢 GPU 导致局部黑屏闪屏
-        const preferredDelegate = (urlParams.get("delegate") || "").toUpperCase() === "GPU" ? "GPU" : "CPU";
+        // 默认 GPU 推理（CPU 推理会长时间阻塞主线程，实测更卡）；可用 ?delegate=cpu 切换做对比诊断
+        const preferredDelegate = (urlParams.get("delegate") || "").toUpperCase() === "CPU" ? "CPU" : "GPU";
         try {
           handLandmarker = await HandLandmarker.createFromOptions(fileset, {
             baseOptions: { ...baseOptions, delegate: preferredDelegate },
