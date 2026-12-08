@@ -452,6 +452,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 
 (() => {
   "use strict";
@@ -561,8 +562,33 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
     0.50  // threshold
   );
   const outputPass = new OutputPass();
+  // 泛光前的像素清洗：把 NaN / Inf / 负值 / 过大的 HDR 亮度清理掉。
+  // 否则单个异常像素会被 UnrealBloomPass 的多级降采样 + 模糊扩散成方形黑块闪烁。
+  const sanitizePass = new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        bool bad = any(isnan(c)) || any(isinf(c)) || c.r != c.r || c.g != c.g || c.b != c.b || c.a != c.a;
+        if (bad) c = vec4(0.0, 0.0, 0.0, 1.0);
+        gl_FragColor = clamp(c, vec4(0.0), vec4(32.0));
+      }
+    `
+  });
   composer.addPass(renderPass);
-  if (!DIAG_NO_BLOOM) composer.addPass(bloomPass);
+  if (!DIAG_NO_BLOOM) {
+    composer.addPass(sanitizePass);
+    composer.addPass(bloomPass);
+  }
   composer.addPass(outputPass);
 
   const treeGroup = new THREE.Group();
