@@ -288,7 +288,15 @@
   .gesture-stage.collapsed {
     display: none;
   }
-  .gesture-stage video,
+  .gesture-video-hidden {
+    position: fixed;
+    left: -9999px;
+    top: -9999px;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+  }
   .gesture-stage canvas {
     position: absolute;
     inset: 0;
@@ -425,13 +433,13 @@
   <button class="photo-nav-btn" id="photoCloseBtn" type="button">✕</button>
 </div>
 <div class="gesture-toast" id="gestureToast"></div>
+<video id="gestureVideo" class="gesture-video-hidden" autoplay playsinline muted></video>
 <div class="gesture-panel" id="gesturePanel">
   <div class="gesture-panel-head">
     <span id="gestureStatus">等待识别手势</span>
     <button class="gesture-toggle-view" id="gestureToggleView" type="button">隐藏画面</button>
   </div>
   <div class="gesture-stage" id="gestureStage">
-    <video id="gestureVideo" autoplay playsinline muted></video>
     <canvas id="gestureOverlay"></canvas>
   </div>
   <div class="gesture-legend">👌开关照片 · ⬅️➡️快划切图/翻面 · 🙌双手开合缩放<br/>🖐️炸裂 · ✊聚合 · ✌️换色 · 👍烟花 · ☝️定格 · 🤟极光雪</div>
@@ -1899,7 +1907,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   const gestureStage = document.getElementById("gestureStage");
   const gestureVideo = document.getElementById("gestureVideo");
   const gestureOverlay = document.getElementById("gestureOverlay");
-  const gestureCtx = gestureOverlay.getContext("2d");
+  const gestureCtx = gestureOverlay.getContext("2d", { alpha: false });
   const gestureWorkCanvas = document.createElement("canvas");
   const gestureWorkCtx = gestureWorkCanvas.getContext("2d", { alpha: false });
   const gestureToastEl = document.getElementById("gestureToast");
@@ -2162,21 +2170,24 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
           ? { modelAssetBuffer: modelBuffer.slice() }
           : { modelAssetPath: GESTURE_MODEL_PATH };
 
+        // 默认使用 CPU (WASM XNNPACK SIMD) 推理，避免在 Windows/Chromium 下创建第二个 WebGL2 上下文与 Three.js 争抢 GPU 导致局部黑屏闪屏
+        const preferredDelegate = (urlParams.get("delegate") || "").toUpperCase() === "GPU" ? "GPU" : "CPU";
         try {
           handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { ...baseOptions, delegate: "GPU" },
+            baseOptions: { ...baseOptions, delegate: preferredDelegate },
             runningMode: "VIDEO",
             numHands: 2,
             minHandDetectionConfidence: 0.55,
             minHandPresenceConfidence: 0.55,
             minTrackingConfidence: 0.5
           });
-        } catch (gpuErr) {
+        } catch (primaryErr) {
+          const fallbackDelegate = preferredDelegate === "CPU" ? "GPU" : "CPU";
           const fallbackBase = modelBuffer
             ? { modelAssetBuffer: modelBuffer.slice() }
             : { modelAssetPath: GESTURE_MODEL_PATH };
           handLandmarker = await HandLandmarker.createFromOptions(fileset, {
-            baseOptions: { ...fallbackBase, delegate: "CPU" },
+            baseOptions: { ...fallbackBase, delegate: fallbackDelegate },
             runningMode: "VIDEO",
             numHands: 2,
             minHandDetectionConfidence: 0.55,
@@ -2197,9 +2208,10 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
   }
 
   function drawHandSkeleton(landmarksList, pinchStates = []) {
+    if (gestureStage.classList.contains("collapsed")) return;
     const w = gestureOverlay.width;
     const h = gestureOverlay.height;
-    gestureCtx.clearRect(0, 0, w, h);
+    gestureCtx.drawImage(gestureWorkCanvas, 0, 0, w, h);
     if (!landmarksList || landmarksList.length === 0) return;
 
     const tipSet = new Set([4, 8, 12, 16, 20]);
@@ -2605,7 +2617,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
       drawHandSkeleton([landmarksList[0]], [isPinching]);
     } else {
       prevTwoHandDist = null;
-      gestureCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
+      drawHandSkeleton([], []);
       if (lastHandSeenAt && now - lastHandSeenAt > 600) {
         resetGestureTracking();
         gestureStatusEl.textContent = "等待识别手势";
@@ -2625,7 +2637,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
       mediaStream = null;
     }
     gestureVideo.srcObject = null;
-    gestureCtx.clearRect(0, 0, gestureOverlay.width, gestureOverlay.height);
+    gestureCtx.fillStyle = "#040408";
+    gestureCtx.fillRect(0, 0, gestureOverlay.width, gestureOverlay.height);
     gesturePanel.classList.remove("visible");
     resetGestureTracking();
     setGestureBtnState("", "手势控制");
@@ -2782,23 +2795,26 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
     ambientUniforms.uColorMix.value = colorMix;
 
-    // 祝福语显隐与金/粉 45 秒渐变光晕同步
+    // 祝福语显隐与金/粉 45 秒渐变光晕同步（节流到 10Hz，避免高频触发合成层重绘）
     if (elapsed >= CONFIG.blessingStartSec) {
       greetingOverlay.classList.add("visible");
     }
-    const c1r = Math.round(lerp(255, 255, colorMix));
-    const c1g = Math.round(lerp(249, 245, colorMix));
-    const c1b = Math.round(lerp(226, 250, colorMix));
-    const c2r = Math.round(lerp(242, 245, colorMix));
-    const c2g = Math.round(lerp(196, 148, colorMix));
-    const c2b = Math.round(lerp(100, 200, colorMix));
-    const c3r = Math.round(lerp(255, 255, colorMix));
-    const c3g = Math.round(lerp(233, 214, colorMix));
-    const c3b = Math.round(lerp(179, 236, colorMix));
-    greetingOverlay.style.setProperty("--title-c1", `rgb(${c1r}, ${c1g}, ${c1b})`);
-    greetingOverlay.style.setProperty("--title-c2", `rgb(${c2r}, ${c2g}, ${c2b})`);
-    greetingOverlay.style.setProperty("--title-c3", `rgb(${c3r}, ${c3g}, ${c3b})`);
-    greetingOverlay.style.setProperty("--title-glow", `rgba(${c2r}, ${Math.round(lerp(212, 162, colorMix))}, ${Math.round(lerp(128, 212, colorMix))}, 0.58)`);
+    if (now - (animate._lastGreetingStyleAt || 0) >= 100) {
+      animate._lastGreetingStyleAt = now;
+      const c1r = Math.round(lerp(255, 255, colorMix));
+      const c1g = Math.round(lerp(249, 245, colorMix));
+      const c1b = Math.round(lerp(226, 250, colorMix));
+      const c2r = Math.round(lerp(242, 245, colorMix));
+      const c2g = Math.round(lerp(196, 148, colorMix));
+      const c2b = Math.round(lerp(100, 200, colorMix));
+      const c3r = Math.round(lerp(255, 255, colorMix));
+      const c3g = Math.round(lerp(233, 214, colorMix));
+      const c3b = Math.round(lerp(179, 236, colorMix));
+      greetingOverlay.style.setProperty("--title-c1", `rgb(${c1r}, ${c1g}, ${c1b})`);
+      greetingOverlay.style.setProperty("--title-c2", `rgb(${c2r}, ${c2g}, ${c2b})`);
+      greetingOverlay.style.setProperty("--title-c3", `rgb(${c3r}, ${c3g}, ${c3b})`);
+      greetingOverlay.style.setProperty("--title-glow", `rgba(${c2r}, ${Math.round(lerp(212, 162, colorMix))}, ${Math.round(lerp(128, 212, colorMix))}, 0.58)`);
+    }
 
     bloomPass.strength = 0.46 + beatEnergy * 0.16;
     composer.render();
